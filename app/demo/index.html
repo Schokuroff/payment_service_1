@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Payment Service — демо</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --card: #fff; --text: #1d2330; --muted: #6b7280; --line: #e5e7eb;
+    --accent: #2f5bea; --ok: #15803d; --ok-bg: #dcfce7; --bad: #b91c1c; --bad-bg: #fee2e2;
+    --wait: #92400e; --wait-bg: #fef3c7;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); }
+  header { display: flex; align-items: center; gap: 24px; padding: 14px 24px; background: var(--card); border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 16px; margin: 0; }
+  nav button { border: 0; background: none; font: inherit; padding: 6px 12px; border-radius: 6px; cursor: pointer; color: var(--muted); }
+  nav button.active { background: #e8edfd; color: var(--accent); font-weight: 600; }
+  main { max-width: 1180px; margin: 24px auto; padding: 0 24px; }
+  .grid { display: grid; grid-template-columns: 360px 1fr; gap: 24px; align-items: start; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 18px; }
+  .card h2 { font-size: 15px; margin: 0 0 14px; }
+  label { display: block; font-size: 12px; color: var(--muted); margin: 10px 0 4px; }
+  input, select, textarea { width: 100%; font: inherit; padding: 7px 9px; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
+  textarea { font-family: ui-monospace, monospace; font-size: 12px; min-height: 60px; }
+  .row { display: flex; gap: 8px; }
+  .row > * { flex: 1; }
+  button.primary { margin-top: 14px; width: 100%; padding: 9px; border: 0; border-radius: 6px; background: var(--accent); color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
+  button.link { border: 0; background: none; color: var(--accent); font: inherit; font-size: 12px; cursor: pointer; padding: 0; }
+  pre { margin: 10px 0 0; padding: 10px; background: #f3f4f6; border-radius: 6px; font-size: 12px; overflow: auto; max-height: 260px; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-size: 12px; color: var(--muted); font-weight: 500; }
+  td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .mono { font-family: ui-monospace, monospace; font-size: 12px; }
+  .chip { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 12px; font-weight: 600; }
+  .pending { background: var(--wait-bg); color: var(--wait); }
+  .succeeded { background: var(--ok-bg); color: var(--ok); }
+  .failed { background: var(--bad-bg); color: var(--bad); }
+  .muted { color: var(--muted); }
+  .stats { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; margin-bottom: 24px; }
+  .stat .value { font-size: 24px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .stat .name { font-size: 12px; color: var(--muted); }
+  .empty { color: var(--muted); padding: 24px 0; text-align: center; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Payment Service</h1>
+  <nav>
+    <button data-tab="client" class="active">Клиент</button>
+    <button data-tab="admin">Админ</button>
+  </nav>
+  <span class="muted" id="mode"></span>
+</header>
+
+<main>
+  <section id="client" class="grid">
+    <form class="card" id="form">
+      <h2>Новый платёж</h2>
+      <div class="row">
+        <div><label for="amount">Сумма</label><input id="amount" value="1500.00"></div>
+        <div><label for="currency">Валюта</label>
+          <select id="currency"><option>RUB</option><option>USD</option><option>EUR</option></select></div>
+      </div>
+      <label for="description">Описание</label><input id="description" value="Заказ 42">
+      <label for="metadata">metadata, JSON</label><textarea id="metadata">{"order_id": 42}</textarea>
+      <label for="webhook">webhook_url</label><input id="webhook">
+      <label for="key">Idempotency-Key <button type="button" class="link" id="new-key">новый</button></label>
+      <input id="key" class="mono">
+      <button class="primary">Оплатить</button>
+      <pre id="answer" hidden></pre>
+    </form>
+
+    <div class="card">
+      <h2>Мои платежи</h2>
+      <table>
+        <thead><tr><th>Платёж</th><th class="num">Сумма</th><th>Статус</th><th>Webhook</th><th>Создан</th></tr></thead>
+        <tbody id="mine"></tbody>
+      </table>
+      <div class="empty" id="mine-empty">Платежей пока нет. Создайте первый слева.</div>
+    </div>
+  </section>
+
+  <section id="admin" hidden>
+    <div class="stats" id="stats"></div>
+    <div class="card">
+      <h2>Последние платежи всех клиентов <span class="muted" id="updated"></span></h2>
+      <table>
+        <thead><tr><th>Платёж</th><th class="num">Сумма</th><th>Статус</th><th>Ключ</th><th>Создан</th><th>Обработан</th><th>Webhook отправлен</th></tr></thead>
+        <tbody id="all"></tbody>
+      </table>
+      <div class="empty" id="all-empty">В базе нет платежей.</div>
+    </div>
+  </section>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const STORE = "demo-payments";
+const mine = JSON.parse(sessionStorage.getItem(STORE) || "[]");
+let adminTimer = null;
+
+const time = (value) => value ? new Date(value).toLocaleTimeString("ru-RU") : "—";
+const chip = (status) => `<span class="chip ${status}">${status}</span>`;
+const reason = (value) => value ? `<div class="muted mono">${escape(value)}</div>` : "";
+const short = (id) => `<span class="mono" title="${id}">${id.slice(0, 8)}…</span>`;
+const escape = (text) => String(text).replace(/[&<>"]/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+
+function newKey() { $("key").value = crypto.randomUUID(); }
+
+async function loadConfig() {
+  const config = await (await fetch("/ui/config")).json();
+  $("webhook").value = config.webhook_url;
+  $("mode").textContent = `режим получателя webhook: ${config.fail_mode}`;
+}
+
+async function pay(event) {
+  event.preventDefault();
+  let metadata = null;
+  try { metadata = $("metadata").value.trim() ? JSON.parse($("metadata").value) : null; }
+  catch { return show(0, {detail: "metadata: неверный JSON"}); }
+  const body = {amount: $("amount").value, currency: $("currency").value, description: $("description").value,
+                metadata, webhook_url: $("webhook").value};
+  const response = await fetch("/ui/api/payments", {
+    method: "POST", headers: {"Content-Type": "application/json", "Idempotency-Key": $("key").value},
+    body: JSON.stringify(body),
+  });
+  const answer = await response.json();
+  show(response.status, answer);
+  if (response.status === 202 && !mine.some((p) => p.payment_id === answer.payment_id)) {
+    mine.unshift({payment_id: answer.payment_id, amount: body.amount, currency: body.currency,
+                  status: answer.status, created_at: answer.created_at, webhook: null});
+    save();
+    newKey();
+  }
+}
+
+function show(code, body) {
+  $("answer").hidden = false;
+  $("answer").textContent = `HTTP ${code}\n${JSON.stringify(body, null, 2)}`;
+}
+
+function save() { sessionStorage.setItem(STORE, JSON.stringify(mine)); renderMine(); }
+
+function webhookCell(payment) {
+  if (!payment.webhook) return '<span class="muted">ждём</span>';
+  const {accepted, deliveries} = payment.webhook;
+  const text = accepted ? "принят" : "не принят";
+  return `${text} <span class="muted">· доставок ${deliveries}</span>`;
+}
+
+function renderMine() {
+  $("mine-empty").hidden = mine.length > 0;
+  $("mine").innerHTML = mine.map((p) => `<tr>
+    <td>${short(p.payment_id)}</td><td class="num">${escape(p.amount)} ${p.currency}</td>
+    <td>${chip(p.status)}${reason(p.failure_reason)}</td><td>${webhookCell(p)}</td><td>${time(p.created_at)}</td></tr>`).join("");
+}
+
+// пока webhook не принят, спрашиваем статус и получателя
+async function refreshMine() {
+  const open = mine.filter((p) => !(p.webhook && p.webhook.accepted));
+  for (const payment of open) {
+    const read = await fetch(`/ui/api/payments/${payment.payment_id}`);
+    if (read.ok) {
+      const data = await read.json();
+      payment.status = data.status;
+      payment.failure_reason = data.failure_reason;
+    }
+    const webhook = await fetch(`/webhooks/${payment.payment_id}`);
+    if (webhook.ok) payment.webhook = await webhook.json();
+  }
+  if (open.length) save();
+}
+
+async function refreshAdmin() {
+  const data = await (await fetch("/ui/admin")).json();
+  const total = Object.values(data.by_status).reduce((a, b) => a + b, 0);
+  const stats = [["всего", total], ["pending", data.by_status.pending || 0],
+                 ["succeeded", data.by_status.succeeded || 0], ["failed", data.by_status.failed || 0],
+                 ["webhook не отправлен", data.webhook_pending], ["outbox не опубликован", data.outbox_unpublished]];
+  $("stats").style.gridTemplateColumns = `repeat(${stats.length}, 1fr)`;
+  $("stats").innerHTML = stats.map(([name, value]) =>
+    `<div class="card stat"><div class="value">${value}</div><div class="name">${name}</div></div>`).join("");
+  $("all-empty").hidden = data.payments.length > 0;
+  $("all").innerHTML = data.payments.map((p) => `<tr>
+    <td>${short(p.id)}</td><td class="num">${p.amount} ${p.currency}</td><td>${chip(p.status)}${reason(p.failure_reason)}</td>
+    <td class="mono">${escape(p.idempotency_key).slice(0, 24)}</td><td>${time(p.created_at)}</td>
+    <td>${time(p.processed_at)}</td><td>${time(p.webhook_sent_at)}</td></tr>`).join("");
+  $("updated").textContent = `· обновлено ${new Date().toLocaleTimeString("ru-RU")}`;
+}
+
+function openTab(name) {
+  document.querySelectorAll("nav button").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
+  $("client").hidden = name !== "client";
+  $("admin").hidden = name !== "admin";
+  clearInterval(adminTimer);
+  if (name === "admin") { refreshAdmin(); adminTimer = setInterval(refreshAdmin, 2000); }
+}
+
+document.querySelectorAll("nav button").forEach((b) => b.addEventListener("click", () => openTab(b.dataset.tab)));
+$("new-key").addEventListener("click", newKey);
+$("form").addEventListener("submit", pay);
+newKey();
+loadConfig();
+renderMine();
+setInterval(refreshMine, 1000);
+</script>
+</body>
+</html>

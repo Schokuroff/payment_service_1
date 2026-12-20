@@ -1,0 +1,10 @@
+.git
+.venv
+.env
+runs
+spikes
+docs
+tests
+scripts
+**/__pycache__
+data

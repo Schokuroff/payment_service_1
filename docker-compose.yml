@@ -1,0 +1,126 @@
+name: payment-service
+
+# Все значения из .env: сервисы получают его через env_file, ${...} подставляет compose из того же файла.
+# Своих значений здесь нет, только имена переменных.
+x-app: &app
+  build:
+    context: .
+    target: runtime
+  image: payment-service:local
+  env_file: .env
+  restart: unless-stopped
+  stop_grace_period: 35s
+
+services:
+  postgres:
+    image: postgres:16
+    hostname: postgres
+    environment:
+      # имена, которые ждёт образ postgres, из наших DB_*
+      POSTGRES_DB: ${DB_NAME}
+      POSTGRES_USER: ${DB_USER}
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+      PGPORT: ${DB_PORT}
+    volumes:
+      # данные в папке репозитория DATA_DIR, не в томе Docker
+      - ${DATA_DIR}/postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 3s
+      timeout: 5s
+      retries: 20
+
+  rabbitmq:
+    image: rabbitmq:3.13-management
+    # постоянное имя узла: данные в DATA_DIR привязаны к нему
+    hostname: rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD}
+      RABBITMQ_DEFAULT_VHOST: ${RABBITMQ_VHOST}
+      RABBITMQ_NODE_PORT: ${RABBITMQ_PORT}
+    ports:
+      - "${RABBITMQ_UI_HOST_PORT}:${RABBITMQ_MANAGEMENT_PORT}"
+    volumes:
+      - ${DATA_DIR}/rabbitmq:/var/lib/rabbitmq
+      - ./deploy/rabbitmq/enabled_plugins:/etc/rabbitmq/enabled_plugins:ro
+    healthcheck:
+      # ping проходит до открытия порта AMQP; эта проверка ждёт порт
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+      interval: 3s
+      timeout: 5s
+      retries: 30
+
+  # без hostname: иначе контейнер make app-check (run api) считает «api» собой и не находит сервис
+  api:
+    <<: *app
+    command: ["python", "-m", "app.api.main"]
+    ports:
+      - "${API_HOST_PORT}:${API_PORT}"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.core.healthcheck", "${API_PORT}"]
+      interval: 3s
+      timeout: 5s
+      retries: 20
+
+  consumer:
+    <<: *app
+    command: ["python", "-m", "app.consumer.main"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+
+  # демо-получатель webhook (ADR-0020); профиль demo включает COMPOSE_PROFILES в .env
+  webhook-receiver:
+    <<: *app
+    profiles: [demo]
+    command: ["python", "-m", "app.demo.webhook_receiver"]
+    # режим сбоев можно задать в команде: make app-up RECEIVER_FAIL_MODE=random (ADR-0033)
+    environment:
+      RECEIVER_FAIL_MODE: ${RECEIVER_FAIL_MODE}
+      RECEIVER_FAIL_RATE: ${RECEIVER_FAIL_RATE}
+    # демо-страница (ADR-0031), только на локальном адресе хоста
+    ports:
+      - "${RECEIVER_UI_HOST_BIND}:${RECEIVER_UI_HOST_PORT}:${RECEIVER_PORT}"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.core.healthcheck", "${RECEIVER_PORT}"]
+      interval: 3s
+      timeout: 5s
+      retries: 20
+
+  # make test-*: pytest, ruff, mypy; код из репозитория томом, только для чтения
+  tests: &tests
+    build:
+      context: .
+      target: test
+    image: payment-service-test:local
+    profiles: [tools]
+    env_file: .env
+    volumes:
+      - .:/repo:ro
+
+  # make test-format-apply: тот же образ, репозиторий на запись; том только для чтения в run не переопределить
+  formatter:
+    <<: *tests
+    volumes:
+      - .:/repo
+
+  # make app-clean: удалить данные из DATA_DIR. Файлы принадлежат пользователям контейнеров, поэтому удаляет контейнер
+  data-clean:
+    image: postgres:16
+    profiles: [tools]
+    volumes:
+      - ${DATA_DIR}:/data
+    entrypoint: ["sh", "-c", "echo \"файлов в DATA_DIR: $$(find /data -mindepth 1 | wc -l)\"; find /data -mindepth 1 -delete; echo \"осталось: $$(find /data -mindepth 1 | wc -l)\""]
