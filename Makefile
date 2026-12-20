@@ -30,7 +30,7 @@ app-env: ## Сервис: создать .env из .env.example или допи�
 	@$(RUN) $@ "python3 scripts/init_env.py"
 
 .PHONY: app-data
-app-data: ## Сервис: подготовить папку данных DATA_DIR внутри репозитория, найти старые тома Docker
+app-data: ## Сервис: подготовить папку данных DATA_DIR внутри репозитория
 	@$(RUN) $@ "python3 scripts/init_data.py"
 
 .PHONY: app-tools
@@ -76,10 +76,6 @@ app-examples: ## Сервис: настоящие запросы и ответы
 .PHONY: app-migrate
 app-migrate: ## Сервис: применить миграции отдельно от старта api (повторный запуск ничего не меняет)
 	@$(RUN) $@ "$(APP_COMPOSE) run --rm --no-deps -T api python -m app.migrations"
-
-.PHONY: app-drop-volumes
-app-drop-volumes: ## Сервис: УДАЛИТЬ старые тома Docker проекта (данные теперь в DATA_DIR)
-	@$(RUN) $@ "docker volume rm payment-service_pg_data payment-service_mq_data"
 
 .PHONY: app-load
 app-load: ## Сервис: нагрузка ровным потоком (SIMULATOR_LOAD_* в .env), цель webhook не позже 15 сек; журнал в runs/app-load/
